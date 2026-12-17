@@ -113,7 +113,32 @@ $('#loginForm').onsubmit = async e => {
 $('#logoutBtn').onclick = async () => { await sb.auth.signOut(); await refreshAuth(); };
 
 /* ================= library ================= */
-const thumbBg = s => { const m = MOODS[s.sections?.[0]?.mood] || MOODS.calm; return `linear-gradient(135deg,${rgb(m[0])},${rgb(m[1])} 55%,${rgb(m[2])})`; };
+/* Songs saved with one mood everywhere (the default) get varied scenes automatically:
+   each song gets its own set of 3 scenes from its title, choruses lift to a brighter scene,
+   bridges and endings go dramatic, and a repeated part keeps the scene it had the first time. */
+const THEMES = [
+  ['reflective', 'calm', 'majestic'], ['intimate', 'flowing', 'hopeful'], ['hopeful', 'joyful', 'majestic'],
+  ['calm', 'reflective', 'joyful'], ['flowing', 'intimate', 'majestic'], ['reflective', 'hopeful', 'joyful'],
+  ['intimate', 'calm', 'hopeful'], ['calm', 'joyful', 'majestic'], ['flowing', 'hopeful', 'joyful']
+];
+function songMoods(s) {
+  const secs = (s.sections || []).filter(x => x.lines?.length);
+  if (new Set(secs.map(x => x.mood || 'calm')).size > 1) return secs.map(x => MOODS[x.mood] ? x.mood : 'calm');
+  let h = 0; for (const c of (s.title || '') + (s.title_ar || '')) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  const th = THEMES[h % THEMES.length], seen = new Map();
+  return secs.map((x, i) => {
+    const key = (x.lines || []).map(l => (l.main || '') + (l.sub || '')).join('|').toLowerCase();
+    if (seen.has(key)) return seen.get(key);
+    const lab = (x.label || '').toLowerCase();
+    let m;
+    if (/chorus|refrain|قرار|كورس/.test(lab)) m = th[1];
+    else if (/bridge|ending|tag|outro|جسر|ختام|قفلة/.test(lab)) m = th[2];
+    else if (/verse|intro|عدد|مقطع|مقدمة/.test(lab)) m = th[0];
+    else m = i === secs.length - 1 && secs.length > 2 ? th[2] : th[i % 2];
+    seen.set(key, m); return m;
+  });
+}
+const thumbBg = s => { const m = MOODS[songMoods(s)[0]] || MOODS.calm; return `linear-gradient(135deg,${rgb(m[0])},${rgb(m[1])} 55%,${rgb(m[2])})`; };
 function render() {
   const q = foldStr($('#q').value.trim());
   document.querySelectorAll('#filters button').forEach(b => b.setAttribute('aria-pressed', b.dataset.f === filter));
@@ -538,10 +563,12 @@ window.addEventListener('resize', () => {
   if ($('#stage').classList.contains('on')) fit($('#words'));
   if ($('#sheet').classList.contains('on')) fit($('#miniWords'));
 });
+let slideMoods = [];
 function present(s, startSec) {
   if (!s) return;
   slides = s.sections.filter(x => x.lines.length); idx = 0;
   if (!slides.length) return;
+  slideMoods = songMoods(s);
   $('#stTitle').textContent = fullTitle(s);
   $('#stage').classList.add('on');
   show(Math.max(0, slides.indexOf(startSec)), true); poke(); startBg();
@@ -549,7 +576,7 @@ function present(s, startSec) {
 function show(i, instant) {
   idx = Math.max(0, Math.min(slides.length - 1, i));
   const sl = slides[idx], w = $('#words');
-  setMood(sl.mood);
+  setMood(slideMoods[idx] || sl.mood);
   const paint = () => { renderSlide(w, sl); w.classList.remove('fade'); };
   if (instant) paint(); else { w.classList.add('fade'); setTimeout(paint, matchMedia('(prefers-reduced-motion:reduce)').matches ? 0 : 420); }
   $('#dots').innerHTML = slides.map((x, k) => `<button data-k="${k}" aria-current="${k === idx}">${esc(x.label)}</button>`).join('');
