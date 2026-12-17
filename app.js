@@ -492,7 +492,7 @@ function renderChart() {
     if (!line.trim()) { if (cur.length) blocks.push([]); continue; }
     if (/\[[A-G][^\]]*\]/.test(line) && line.match(/\[([^\]]+)\]/g).some(x => CHORD.test(x.slice(1, -1).trim()))) cur.push(inlineToTwoLines(line));
     else if (isChordLine(line)) cur.push(`<span class="cl">${chordLineHtml(line)}</span>`);
-    else cur.push(`<span class="cl">${esc(line)}</span>`);
+    else cur.push(`<span class="cl"${/[\u0600-\u06FF]/.test(line) ? ' dir="rtl"' : ''}>${esc(line)}</span>`);   // Arabic keeps brackets the right way round
   }
   $('#chart').innerHTML = blocks.filter(b => b.length).map(b => `<div class="blk">${b.join('')}</div>`).join('');
   $('#chart').style.setProperty('--cfs', cfs + 'px');
@@ -592,35 +592,134 @@ function poke() { $('#stage').classList.remove('idle'); clearTimeout(idleT); idl
 $('#stage').addEventListener('mousemove', poke);
 
 /* ================= living background ================= */
+/* Each mood has its own scene, blended smoothly when the mood changes:
+   reflective / intimate = night sky with stars, calm = aurora, joyful = sunshine and clouds,
+   hopeful = sunrise, majestic = beams of light with golden sparkles. */
 const cv = $('#bg'), cx = cv.getContext('2d');
 let raf = 0, cur = MOODS.calm.map(c => c.slice()), target = MOODS.calm, moodName = 'calm';
 const t0 = performance.now();
-const blobs = Array.from({ length: 6 }, (_, i) => ({ ph: i * 1.7, sp: .6 + Math.random() * .6, r: .35 + Math.random() * .3, ci: i % 3 }));
-const motes = Array.from({ length: 40 }, () => ({ x: Math.random(), y: Math.random(), s: Math.random() * 2 + .6, v: Math.random() * .4 + .1 }));
+const SCENE = { calm: 'aurora', joyful: 'sun', majestic: 'rays', reflective: 'space', hopeful: 'dawn', intimate: 'space' };
+const wgt = { space: 0, aurora: 1, sun: 0, dawn: 0, rays: 0 };
+const rnd = Math.random;
+const blobs = Array.from({ length: 6 }, (_, i) => ({ ph: i * 1.7, sp: .6 + rnd() * .6, r: .35 + rnd() * .3, ci: i % 3 }));
+const motes = Array.from({ length: 40 }, () => ({ x: rnd(), y: rnd(), s: rnd() * 2 + .6, v: rnd() * .4 + .1 }));
+const stars = Array.from({ length: 240 }, () => ({ x: rnd(), y: rnd(), r: rnd() ** 3 * 1.8 + .3, ph: rnd() * 6.3, tw: .5 + rnd() * 2 }));
+const clouds = Array.from({ length: 7 }, (_, i) => ({ x: rnd() * 1.4 - .2, y: .08 + rnd() * .5, s: .5 + rnd() * .8, v: .004 + rnd() * .006 }));
+let shoot = null, nextShoot = 3;
+// one soft cloud drawn once, reused many times
+const cloudImg = document.createElement('canvas'); cloudImg.width = 420; cloudImg.height = 170;
+{ const c = cloudImg.getContext('2d');
+  [[110, 105, 70], [180, 80, 85], [260, 95, 75], [320, 115, 55], [70, 120, 45], [215, 120, 70], [150, 125, 60]].forEach(([x, y, r]) => {
+    const g = c.createRadialGradient(x, y, 0, x, y, r); g.addColorStop(0, 'rgba(255,255,255,.9)'); g.addColorStop(.6, 'rgba(255,255,255,.55)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+    c.fillStyle = g; c.fillRect(0, 0, 420, 170); }); }
 function setMood(m) { moodName = MOODS[m] ? m : 'calm'; target = MOODS[moodName]; }
+function radial(x, y, r, stops) { const g = cx.createRadialGradient(x, y, 0, x, y, r); stops.forEach(([o, c]) => g.addColorStop(o, c)); return g; }
 function frame(now) {
-  const W = cv.width = cv.clientWidth * devicePixelRatio, H = cv.height = cv.clientHeight * devicePixelRatio;
+  const W = cv.width = cv.clientWidth * devicePixelRatio, H = cv.height = cv.clientHeight * devicePixelRatio, D = devicePixelRatio;
   const reduce = matchMedia('(prefers-reduced-motion:reduce)').matches;
   const t = (now - t0) / 1000, speed = (moodName === 'joyful' ? 1.6 : moodName === 'majestic' ? 1.1 : .7) * (reduce ? 0 : 1);
   const rot = Math.floor(t / 14) % 3; // palette slowly rotates so the scene keeps changing
   for (let i = 0; i < 3; i++) { const tg = target[(i + rot) % 3]; for (let k = 0; k < 3; k++) cur[i][k] += (tg[k] - cur[i][k]) * .015; }
-  cx.fillStyle = rgb(cur[0].map(v => v * .35)); cx.fillRect(0, 0, W, H);
+  for (const k in wgt) wgt[k] += ((SCENE[moodName] === k ? 1 : 0) - wgt[k]) * (reduce ? 1 : .02);
+  const ws = wgt.space, ts = t * (reduce ? 0 : 1);
+
+  // base colour and drifting light
+  cx.fillStyle = rgb(cur[0].map(v => v * (.35 - .2 * ws))); cx.fillRect(0, 0, W, H);
   cx.globalCompositeOperation = 'screen';
   blobs.forEach((b, i) => {
     const a = t * .08 * speed * b.sp + b.ph;
     const x = W * (.5 + .38 * Math.sin(a * 1.3 + i)), y = H * (.5 + .34 * Math.cos(a * .9 + i * 2)), r = Math.max(W, H) * b.r;
-    const g = cx.createRadialGradient(x, y, 0, x, y, r);
-    g.addColorStop(0, `rgba(${cur[b.ci].map(Math.round)},.55)`); g.addColorStop(1, 'rgba(0,0,0,0)');
-    cx.fillStyle = g; cx.fillRect(0, 0, W, H);
+    cx.fillStyle = radial(x, y, r, [[0, `rgba(${cur[b.ci].map(Math.round)},${.55 * (1 - .65 * ws)})`], [1, 'rgba(0,0,0,0)']]); cx.fillRect(0, 0, W, H);
   });
-  cx.fillStyle = `rgba(${cur[2].map(v => Math.round(v * .5 + 127))},.5)`;
-  motes.forEach(m => {
-    m.y -= m.v * .0006 * speed; if (m.y < -.02) { m.y = 1.02; m.x = Math.random(); }
-    cx.beginPath(); cx.arc(m.x * W + Math.sin(t * .5 + m.s * 9) * 12, m.y * H, m.s * devicePixelRatio, 0, 7); cx.fill();
+
+  // night sky: nebula, twinkling stars, shooting stars
+  const starA = ws + .45 * wgt.aurora + .35 * wgt.dawn;
+  if (starA > .01) {
+    if (ws > .01) {
+      cx.fillStyle = radial(W * (.3 + .05 * Math.sin(ts * .03)), H * .35, Math.max(W, H) * .45, [[0, `rgba(120,70,200,${.22 * ws})`], [1, 'rgba(0,0,0,0)']]); cx.fillRect(0, 0, W, H);
+      cx.fillStyle = radial(W * .75, H * (.65 + .05 * Math.cos(ts * .04)), Math.max(W, H) * .4, [[0, `rgba(40,110,200,${.18 * ws})`], [1, 'rgba(0,0,0,0)']]); cx.fillRect(0, 0, W, H);
+    }
+    stars.forEach(s => {
+      const limit = wgt.dawn > ws ? .55 : 1; if (s.y > limit && ws < .5) return;
+      const a = starA * (.35 + .65 * (.5 + .5 * Math.sin(ts * s.tw + s.ph)));
+      const x = s.x * W, y = s.y * H, r = s.r * D;
+      cx.fillStyle = `rgba(255,255,255,${a})`; cx.beginPath(); cx.arc(x, y, r, 0, 7); cx.fill();
+      if (s.r > 1.4) { cx.fillStyle = radial(x, y, r * 6, [[0, `rgba(200,220,255,${a * .5})`], [1, 'rgba(0,0,0,0)']]); cx.fillRect(x - r * 6, y - r * 6, r * 12, r * 12); }
+    });
+    if (ws > .5 && !reduce) {
+      if (!shoot && t > nextShoot) shoot = { x: rnd() * .7 + .2, y: rnd() * .35, t: t };
+      if (shoot) {
+        const p = (t - shoot.t) / 1.1, x = (shoot.x - p * .35) * W, y = (shoot.y + p * .2) * H, len = .12 * W;
+        const g = cx.createLinearGradient(x, y, x + len, y - len * .57); g.addColorStop(0, `rgba(255,255,255,${(1 - p) * ws})`); g.addColorStop(1, 'rgba(255,255,255,0)');
+        cx.strokeStyle = g; cx.lineWidth = 2 * D; cx.beginPath(); cx.moveTo(x, y); cx.lineTo(x + len, y - len * .57); cx.stroke();
+        if (p >= 1) { shoot = null; nextShoot = t + 4 + rnd() * 6; }
+      }
+    }
+  }
+
+  // aurora ribbons
+  if (wgt.aurora > .01) {
+    [[120, 255, 200, .0], [80, 200, 255, 2], [170, 120, 255, 4]].forEach(([r, g, b, o], i) => {
+      cx.beginPath();
+      for (let x = 0; x <= W; x += W / 40) { const y = H * (.28 + i * .07) + Math.sin(x / W * 6 + ts * .35 + o) * H * .06 + Math.sin(x / W * 13 + ts * .6) * H * .015; x ? cx.lineTo(x, y) : cx.moveTo(x, y); }
+      cx.strokeStyle = `rgba(${r},${g},${b},${.16 * wgt.aurora})`; cx.lineWidth = H * .09; cx.stroke();
+      cx.strokeStyle = `rgba(${r},${g},${b},${.22 * wgt.aurora})`; cx.lineWidth = H * .025; cx.stroke();
+    });
+  }
+
+  // sunshine: glowing sun, turning rays, drifting clouds
+  const wsun = wgt.sun, wd = wgt.dawn;
+  if (wsun > .01) {
+    const sx = W * .78, sy = H * .2, R = Math.min(W, H);
+    { const g = cx.createLinearGradient(0, 0, 0, H * .7); g.addColorStop(0, `rgba(255,200,120,${.2 * wsun})`); g.addColorStop(1, 'rgba(255,200,120,0)'); cx.fillStyle = g; cx.fillRect(0, 0, W, H); }
+    cx.save(); cx.translate(sx, sy); cx.rotate(ts * .03);
+    for (let i = 0; i < 16; i++) { cx.rotate(Math.PI / 8); cx.fillStyle = `rgba(255,230,160,${.07 * wsun})`; cx.beginPath(); cx.moveTo(0, 0); cx.lineTo(R * 1.4, -R * .06); cx.lineTo(R * 1.4, R * .06); cx.fill(); }
+    cx.restore();
+    cx.fillStyle = radial(sx, sy, R * .55, [[0, `rgba(255,250,220,${.95 * wsun})`], [.12, `rgba(255,230,150,${.8 * wsun})`], [.4, `rgba(255,180,80,${.25 * wsun})`], [1, 'rgba(255,150,50,0)']]); cx.fillRect(0, 0, W, H);
+  }
+  if (wsun + wd > .01) {
+    cx.globalCompositeOperation = 'source-over';
+    clouds.forEach((c, i) => {
+      c.x += c.v * speed / 60; if (c.x > 1.25) { c.x = -.35; c.y = .08 + rnd() * .5; }
+      const cw = W * .32 * c.s, ch = cw * 170 / 420, y = c.y * H * (wd > wsun ? .7 : 1);
+      cx.globalAlpha = (.55 * wsun + .35 * wd) * (.7 + .3 * Math.sin(i + ts * .2));
+      cx.drawImage(cloudImg, c.x * W - cw / 2, y, cw, ch);
+    });
+    cx.globalAlpha = 1; cx.globalCompositeOperation = 'screen';
+  }
+
+  // sunrise: big warm glow rising from the horizon
+  if (wd > .01) {
+    const R = Math.max(W, H), lift = .5 + .5 * Math.sin(ts * .05);
+    cx.fillStyle = radial(W * .5, H * (1.1 - .05 * lift), R * .8, [[0, `rgba(255,240,200,${.9 * wd})`], [.15, `rgba(255,180,120,${.6 * wd})`], [.45, `rgba(240,110,130,${.25 * wd})`], [1, 'rgba(0,0,0,0)']]); cx.fillRect(0, 0, W, H);
+    for (let i = 0; i < 5; i++) { const y = H * (.72 + i * .05); cx.fillStyle = `rgba(255,210,170,${.05 * wd})`; cx.fillRect(0, y, W, H * .012); }
+  }
+
+  // beams of light from above with golden sparkles
+  if (wgt.rays > .01) {
+    const ox = W * .5, oy = -H * .15;
+    for (let i = 0; i < 9; i++) {
+      const ang = Math.PI / 2 + (i - 4) * .13 + Math.sin(ts * .15 + i) * .03, len = H * 1.5, wdt = .045 + .02 * Math.sin(i * 3.1);
+      const g = cx.createLinearGradient(ox, oy, ox + Math.cos(ang) * len, oy + Math.sin(ang) * len);
+      g.addColorStop(0, `rgba(255,225,150,${.2 * wgt.rays})`); g.addColorStop(1, 'rgba(255,225,150,0)');
+      cx.fillStyle = g; cx.beginPath(); cx.moveTo(ox, oy); cx.lineTo(ox + Math.cos(ang - wdt) * len, oy + Math.sin(ang - wdt) * len); cx.lineTo(ox + Math.cos(ang + wdt) * len, oy + Math.sin(ang + wdt) * len); cx.fill();
+    }
+  }
+
+  // floating motes (golden sparkles in "majestic", soft dust elsewhere, hidden in space)
+  const moteA = 1 - ws;
+  if (moteA > .01) motes.forEach(m => {
+    m.y -= m.v * .0006 * speed; if (m.y < -.02) { m.y = 1.02; m.x = rnd(); }
+    const x = m.x * W + Math.sin(t * .5 + m.s * 9) * 12, y = m.y * H, r = m.s * D * (1 + wgt.rays);
+    cx.fillStyle = wgt.rays > .3 ? `rgba(255,220,140,${.7 * moteA})` : `rgba(${cur[2].map(v => Math.round(v * .5 + 127))},${.5 * moteA})`;
+    cx.beginPath(); cx.arc(x, y, r, 0, 7); cx.fill();
   });
+
   cx.globalCompositeOperation = 'source-over';
   const v = cx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * .3, W / 2, H / 2, Math.max(W, H) * .75);
-  v.addColorStop(0, 'rgba(0,0,0,0)'); v.addColorStop(1, 'rgba(0,0,0,.55)'); cx.fillStyle = v; cx.fillRect(0, 0, W, H);
+  v.addColorStop(0, 'rgba(0,0,0,0)'); v.addColorStop(1, `rgba(0,0,0,${.55 - .2 * wsun})`); cx.fillStyle = v; cx.fillRect(0, 0, W, H);
+  // keep the lyrics readable on bright scenes
+  if (wsun + wd > .01) { cx.fillStyle = `rgba(0,0,0,${.18 * (wsun + wd)})`; cx.fillRect(0, 0, W, H); }
   raf = requestAnimationFrame(frame);
 }
 const startBg = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(frame); };
