@@ -845,35 +845,24 @@ vec3 sea(vec2 s){
   c+=vec3(.06,.07,.13)*exp(-d*25.);
  }
  return c;}
+float caust(vec2 p){
+ vec2 q=p+vec2(fbmL(p+T*.05),fbmL(p-T*.04+3.))*1.5;
+ float r=1.-abs(noise(q*2.)*2.-1.),r2=1.-abs(noise(q*3.7+5.)*2.-1.);
+ return pow(r*r2,6.)*2.;}
 vec3 fountain(vec2 s){
- vec3 c=mix(vec3(.008,.02,.035),vec3(.02,.05,.09),s.y)+starfield(s,0.)*.45;
- vec2 o=vec2(A*.5,.2);
- float ds=length((s-o)*vec2(1.,2.));
- c+=vec3(.15,.5,.7)*exp(-ds*5.)*.5;
- vec3 acc=vec3(0);
- for(int i=0;i<170;i++){
-  float fi=float(i);float h=hash(vec2(fi,1.7));
-  float tier=step(.55,h);
-  float life=mix(1.6,1.1,tier);float t=mod(T+h*13.,life);
-  float ang=(hash(vec2(fi,4.2))-.5)*mix(.5,1.5,tier);
-  float sp=mix(1.25,.85,tier)*(.92+.08*hash(vec2(fi,8.1)));
-  vec2 v=vec2(sin(ang),cos(ang))*sp;float g=1.7;
-  vec2 pos=o+vec2(v.x*t,v.y*t-.5*g*t*t)*.62;
-  if(pos.y<o.y-.01)continue;
-  vec2 vel=vec2(v.x,v.y-g*t)*.62;
-  vec2 a=pos-vel*.035,b=pos;vec2 pa=s-a,ba=b-a;float hh=clamp(dot(pa,ba)/max(dot(ba,ba),1e-6),0.,1.);
-  float d=length(pa-ba*hh);
-  float br=(1.-t/life*.6);
-  acc+=br*(exp(-d*d*120000.)*.9+exp(-d*d*6000.)*.07);}
- c+=acc*vec3(.75,.95,1.);
- float jet=exp(-pow((s.x-o.x)*60.,2.))*smoothstep(o.y+.55,o.y,s.y)*step(o.y,s.y);
- c+=vec3(.7,.92,1.)*jet*(.5+.5*noise(vec2(s.y*40.-T*8.,1.)));
- if(s.y<o.y){
-  float d=o.y-s.y;float dep=1./(d+.01);
-  float r=fbm(vec2((s.x-o.x)*dep*.6+sin(length(s-o)*90.-T*4.)*.15,dep*1.5-T*.4));
-  vec3 pool=mix(vec3(.01,.04,.06),vec3(.05,.16,.22),r)*(1.-d*2.);
-  pool+=vec3(.4,.75,.9)*exp(-pow((s.x-o.x)/(.05+d*.9),2.))*smoothstep(.55,.85,r)*.8;
-  c=pool;}
+ float y=s.y;
+ vec3 c=mix(vec3(.004,.02,.04),vec3(.03,.16,.22),pow(y,1.6));
+ c+=vec3(.08,.3,.35)*exp(-(1.-y)*5.)*.6;
+ // light rays from the surface, drifting slowly
+ float rx=s.x+ (1.-y)*.35;
+ float r=fbm(vec2(rx*3.5,T*.04))*fbm(vec2(rx*7.+3.,T*.03+5.));
+ c+=vec3(.25,.55,.6)*pow(r,2.2)*1.6*smoothstep(-.1,1.,y);
+ // rippling light near the surface and faintly below
+ float k=caust(s*vec2(5.,7.)+vec2(0.,T*.05));
+ c+=vec3(.3,.7,.75)*k*(.3*smoothstep(.5,1.,y)+.04);
+ // a few faint specks drifting up
+ vec2 dp=s+vec2(sin(T*.07+s.y*3.)*.02,-T*.01);
+ c+=stars(dp,45.,.12)*vec3(.5,.8,.85)*.35;
  return c;}
 void main(){
  vec2 s=gl_FragCoord.xy/R.y;vec3 col=vec3(0);
